@@ -1,0 +1,878 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================
+    // GLOBAL HARDENED PRIMITIVES
+    // =========================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isNotSuspended() {
+      return !(request.auth.token.isSuspended == true);
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.admin == true ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'tuananhno031009@gmail.com'
+      );
+    }
+
+    function isValidRequestStatus(status) {
+      return status in ['NOT_STARTED', 'PENDING', 'ACTION_REQUIRED', 'APPROVED', 'REJECTED', 'REVERIFY_REQUIRED'];
+    }
+
+    function isValidProvider(provider) {
+      return provider in ['MANUAL_CONTROLLED', 'VNPT_EKYC', 'FPT_EKYC', 'ZALO_EKYC'];
+    }
+
+    // =========================================================
+    // 1. VALIDATION BLUEPRINT: `profiles/{userId}`
+    // =========================================================
+    function isValidProfile(data) {
+      return data.keys().hasAll([
+          'userId', 'displayName', 'email', 'emailVerified', 'phoneVerified',
+          'verificationTier', 'overallStatus', 'isSuspended', 'role',
+          'monthlyLowRiskPostsCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'displayName', 'email', 'emailVerified', 'phoneVerified',
+          'phoneMasked', 'verificationTier', 'overallStatus', 'isSuspended',
+          'suspensionReason', 'role', 'monthlyLowRiskPostsCount',
+          'monthlyPostsResetAt', 'claimsSyncedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 80
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.emailVerified is bool
+        && data.phoneVerified is bool
+        && (!('phoneMasked' in data) || data.phoneMasked == null || (
+          data.phoneMasked is string && data.phoneMasked.size() <= 32 &&
+          data.phoneMasked.matches('^\\*{3,}[0-9]{3,4}$')
+        ))
+        && data.verificationTier is int && data.verificationTier in [0, 1, 2, 3]
+        && data.overallStatus in [
+          'UNVERIFIED', 'BASIC', 'PENDING_KYC', 'VERIFIED_INDIVIDUAL',
+          'VERIFIED_BUSINESS', 'ACTION_REQUIRED', 'SUSPENDED'
+        ]
+        && data.isSuspended is bool
+        && (!('suspensionReason' in data) || data.suspensionReason == null || (
+          data.suspensionReason is string && data.suspensionReason.size() <= 500
+        ))
+        && data.role in ['USER', 'MODERATOR', 'ADMIN']
+        && data.monthlyLowRiskPostsCount is int && data.monthlyLowRiskPostsCount >= 0 && data.monthlyLowRiskPostsCount <= 10000
+        && (!('monthlyPostsResetAt' in data) || data.monthlyPostsResetAt == null || data.monthlyPostsResetAt is timestamp)
+        && (!('claimsSyncedAt' in data) || data.claimsSyncedAt == null || data.claimsSyncedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /profiles/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidProfile(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().verificationTier == 0
+        && incoming().overallStatus == 'UNVERIFIED'
+        && incoming().isSuspended == false
+        && (!('suspensionReason' in incoming()) || incoming().suspensionReason == null)
+        && incoming().role == 'USER'
+        && incoming().monthlyLowRiskPostsCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isVerifiedUser()
+        && isValidProfile(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            isOwner(userId)
+            && isNotSuspended()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+            && incoming().verificationTier == existing().verificationTier
+            && incoming().overallStatus == existing().overallStatus
+            && incoming().isSuspended == existing().isSuspended
+            && incoming().role == existing().role
+            && incoming().emailVerified == existing().emailVerified
+            && incoming().phoneVerified == existing().phoneVerified
+            && incoming().monthlyLowRiskPostsCount == existing().monthlyLowRiskPostsCount
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================
+    // 2. VALIDATION BLUEPRINT: `verification_requests/{requestId}`
+    // =========================================================
+    function isValidVerificationRequest(data) {
+      return data.keys().hasAll([
+          'requestId', 'userId', 'targetTier', 'verificationType', 'status',
+          'providerName', 'actionRequiredFields', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'requestId', 'userId', 'targetTier', 'verificationType', 'status',
+          'providerName', 'providerTransactionId', 'submittedAt', 'reviewedAt',
+          'reviewedBy', 'rejectionReason', 'actionRequiredFields', 'expiresAt',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.requestId)
+        && isValidId(data.userId)
+        && data.targetTier is int && data.targetTier in [1, 2, 3]
+        && data.verificationType in ['BASIC_CONTACT', 'INDIVIDUAL_KYC', 'BUSINESS_KYB']
+        && (
+          (data.targetTier == 1 && data.verificationType == 'BASIC_CONTACT') ||
+          (data.targetTier == 2 && data.verificationType == 'INDIVIDUAL_KYC') ||
+          (data.targetTier == 3 && data.verificationType == 'BUSINESS_KYB')
+        )
+        && isValidRequestStatus(data.status)
+        && isValidProvider(data.providerName)
+        && (!('providerTransactionId' in data) || data.providerTransactionId == null || (
+          data.providerTransactionId is string && data.providerTransactionId.size() <= 128
+        ))
+        && (!('submittedAt' in data) || data.submittedAt == null || data.submittedAt is timestamp)
+        && (!('reviewedAt' in data) || data.reviewedAt == null || data.reviewedAt is timestamp)
+        && (!('reviewedBy' in data) || data.reviewedBy == null || isValidId(data.reviewedBy))
+        && (!('rejectionReason' in data) || data.rejectionReason == null || (
+          data.rejectionReason is string && data.rejectionReason.size() <= 500
+        ))
+        && data.actionRequiredFields is list && data.actionRequiredFields.size() <= 10
+        && (data.actionRequiredFields.size() == 0 || (
+          data.actionRequiredFields[0] is string && data.actionRequiredFields[0].size() <= 64
+        ))
+        && (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /verification_requests/{requestId} {
+      allow get: if isValidId(requestId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+
+      allow create: if isValidId(requestId)
+        && isVerifiedUser()
+        && isNotSuspended()
+        && isValidVerificationRequest(incoming())
+        && incoming().requestId == requestId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'NOT_STARTED'
+        && incoming().providerName == 'MANUAL_CONTROLLED'
+        && (!('reviewedAt' in incoming()) || incoming().reviewedAt == null)
+        && (!('reviewedBy' in incoming()) || incoming().reviewedBy == null)
+        && (!('rejectionReason' in incoming()) || incoming().rejectionReason == null)
+        && incoming().actionRequiredFields.size() == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/profiles/$(request.auth.uid))
+        && (
+          incoming().targetTier != 3 ||
+          get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.verificationTier >= 2
+        );
+
+      allow update: if isValidId(requestId)
+        && isVerifiedUser()
+        && isValidVerificationRequest(incoming())
+        && incoming().requestId == existing().requestId
+        && incoming().userId == existing().userId
+        && incoming().targetTier == existing().targetTier
+        && incoming().verificationType == existing().verificationType
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            existing().userId == request.auth.uid
+            && isNotSuspended()
+            && !(existing().status in ['APPROVED', 'REJECTED'])
+            && existing().status in ['NOT_STARTED', 'ACTION_REQUIRED', 'REVERIFY_REQUIRED']
+            && incoming().status == 'PENDING'
+            && incoming().submittedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'submittedAt', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================
+    // 3. VALIDATION BLUEPRINT: `identity_verifications/{verificationId}`
+    // =========================================================
+    function isValidIdentityVerification(data) {
+      return data.keys().hasAll([
+          'verificationId', 'userId', 'requestId', 'fullName', 'dateOfBirthMasked',
+          'documentType', 'maskedIdNumber', 'nationality', 'verificationStatus',
+          'providerName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'verificationId', 'userId', 'requestId', 'fullName', 'dateOfBirthMasked',
+          'documentType', 'maskedIdNumber', 'nationality', 'verificationStatus',
+          'providerName', 'providerTransactionId', 'livenessPassed',
+          'faceMatchScoreMasked', 'verifiedAt', 'expiresAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.verificationId)
+        && isValidId(data.userId)
+        && isValidId(data.requestId)
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
+        && data.dateOfBirthMasked is string && data.dateOfBirthMasked.size() <= 32
+        && data.dateOfBirthMasked.matches('^\\*\\*/(0[1-9]|1[0-2])/(19|20)[0-9]{2}$')
+        && data.documentType in ['CCCD', 'PASSPORT', 'CMND']
+        && data.maskedIdNumber is string && data.maskedIdNumber.size() <= 32
+        && data.maskedIdNumber.matches('^\\*{3,}[0-9A-Za-z]{2,4}$')
+        && data.nationality is string && data.nationality.size() >= 2 && data.nationality.size() <= 64
+        && isValidRequestStatus(data.verificationStatus)
+        && isValidProvider(data.providerName)
+        && (!('providerTransactionId' in data) || data.providerTransactionId == null || (
+          data.providerTransactionId is string && data.providerTransactionId.size() <= 128
+        ))
+        && (!('livenessPassed' in data) || data.livenessPassed == null || data.livenessPassed is bool)
+        && (!('faceMatchScoreMasked' in data) || data.faceMatchScoreMasked == null || (
+          data.faceMatchScoreMasked in ['HIGH', 'MEDIUM', 'LOW', 'MANUAL_REVIEW']
+        ))
+        && (!('verifiedAt' in data) || data.verifiedAt == null || data.verifiedAt is timestamp)
+        && (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /identity_verifications/{verificationId} {
+      allow get: if isValidId(verificationId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+
+      allow create: if isValidId(verificationId)
+        && isVerifiedUser()
+        && isNotSuspended()
+        && isValidIdentityVerification(incoming())
+        && incoming().verificationId == verificationId
+        && incoming().userId == request.auth.uid
+        && incoming().verificationStatus == 'NOT_STARTED'
+        && (!('livenessPassed' in incoming()) || incoming().livenessPassed == null)
+        && (!('faceMatchScoreMasked' in incoming()) || incoming().faceMatchScoreMasked == null)
+        && (!('verifiedAt' in incoming()) || incoming().verifiedAt == null)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/verification_requests/$(incoming().requestId))
+        && get(/databases/$(database)/documents/verification_requests/$(incoming().requestId)).data.userId == request.auth.uid;
+
+      allow update: if isValidId(verificationId)
+        && isVerifiedUser()
+        && isValidIdentityVerification(incoming())
+        && incoming().verificationId == existing().verificationId
+        && incoming().userId == existing().userId
+        && incoming().requestId == existing().requestId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            existing().userId == request.auth.uid
+            && isNotSuspended()
+            && !(existing().verificationStatus in ['APPROVED', 'REJECTED'])
+            && existing().verificationStatus in ['NOT_STARTED', 'ACTION_REQUIRED']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'dateOfBirthMasked', 'documentType',
+              'maskedIdNumber', 'nationality', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================
+    // 4. VALIDATION BLUEPRINT: `business_verifications/{businessId}`
+    // =========================================================
+    function isValidBusinessVerification(data) {
+      return data.keys().hasAll([
+          'businessId', 'userId', 'requestId', 'representativeVerificationId',
+          'entityType', 'submitterRole', 'businessName', 'contactPhoneMasked',
+          'industryCategory', 'allowedJobCategories', 'hasBusinessLicense',
+          'verificationStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'businessId', 'userId', 'requestId', 'representativeVerificationId',
+          'entityType', 'submitterRole', 'businessName', 'contactPhoneMasked',
+          'taxCodeMasked', 'registrationNumberMasked', 'industryCategory',
+          'allowedJobCategories', 'hasBusinessLicense', 'verificationStatus',
+          'verifiedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.businessId)
+        && isValidId(data.userId)
+        && isValidId(data.requestId)
+        && isValidId(data.representativeVerificationId)
+        && data.entityType in ['SOLO_SHOP', 'HOUSEHOLD_BUSINESS', 'ENTERPRISE']
+        && data.submitterRole in ['OWNER', 'AUTHORIZED_REPRESENTATIVE']
+        && data.businessName is string && data.businessName.size() >= 2 && data.businessName.size() <= 160
+        && data.contactPhoneMasked is string && data.contactPhoneMasked.size() <= 32
+        && data.contactPhoneMasked.matches('^\\*{3,}[0-9]{3,4}$')
+        && (!('taxCodeMasked' in data) || data.taxCodeMasked == null || (
+          data.taxCodeMasked is string && data.taxCodeMasked.size() <= 32 &&
+          data.taxCodeMasked.matches('^\\*{3,}[0-9A-Za-z]{2,4}$')
+        ))
+        && (!('registrationNumberMasked' in data) || data.registrationNumberMasked == null || (
+          data.registrationNumberMasked is string && data.registrationNumberMasked.size() <= 32 &&
+          data.registrationNumberMasked.matches('^\\*{3,}[0-9A-Za-z]{2,4}$')
+        ))
+        && data.industryCategory is string && data.industryCategory.size() >= 2 && data.industryCategory.size() <= 80
+        && data.allowedJobCategories is list && data.allowedJobCategories.size() >= 1 && data.allowedJobCategories.size() <= 10
+        && data.allowedJobCategories[0] is string && data.allowedJobCategories[0].size() >= 2 && data.allowedJobCategories[0].size() <= 48
+        && data.hasBusinessLicense is bool
+        && isValidRequestStatus(data.verificationStatus)
+        && (!('verifiedAt' in data) || data.verifiedAt == null || data.verifiedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /business_verifications/{businessId} {
+      allow get: if isValidId(businessId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+
+      allow create: if isValidId(businessId)
+        && isVerifiedUser()
+        && isNotSuspended()
+        && isValidBusinessVerification(incoming())
+        && incoming().businessId == businessId
+        && incoming().userId == request.auth.uid
+        && incoming().verificationStatus == 'NOT_STARTED'
+        && (!('verifiedAt' in incoming()) || incoming().verifiedAt == null)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/profiles/$(request.auth.uid))
+        && get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.verificationTier >= 2
+        && exists(/databases/$(database)/documents/identity_verifications/$(incoming().representativeVerificationId))
+        && get(/databases/$(database)/documents/identity_verifications/$(incoming().representativeVerificationId)).data.userId == request.auth.uid
+        && get(/databases/$(database)/documents/identity_verifications/$(incoming().representativeVerificationId)).data.verificationStatus == 'APPROVED';
+
+      allow update: if isValidId(businessId)
+        && isVerifiedUser()
+        && isValidBusinessVerification(incoming())
+        && incoming().businessId == existing().businessId
+        && incoming().userId == existing().userId
+        && incoming().requestId == existing().requestId
+        && incoming().representativeVerificationId == existing().representativeVerificationId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            existing().userId == request.auth.uid
+            && isNotSuspended()
+            && !(existing().verificationStatus in ['APPROVED', 'REJECTED'])
+            && existing().verificationStatus in ['NOT_STARTED', 'ACTION_REQUIRED']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'entityType', 'submitterRole', 'businessName', 'contactPhoneMasked',
+              'taxCodeMasked', 'registrationNumberMasked', 'industryCategory',
+              'allowedJobCategories', 'hasBusinessLicense', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================
+    // 5. VALIDATION BLUEPRINT: `business_locations/{locationId}`
+    // =========================================================
+    function isValidBusinessLocation(data) {
+      return data.keys().hasAll([
+          'locationId', 'businessId', 'userId', 'publicAddress',
+          'internalFullAddress', 'latitude', 'longitude', 'isPrimary',
+          'verificationStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'locationId', 'businessId', 'userId', 'publicAddress',
+          'internalFullAddress', 'latitude', 'longitude', 'isPrimary',
+          'verificationStatus', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.locationId)
+        && isValidId(data.businessId)
+        && isValidId(data.userId)
+        && data.publicAddress is string && data.publicAddress.size() >= 4 && data.publicAddress.size() <= 160
+        && data.internalFullAddress is string && data.internalFullAddress.size() >= 8 && data.internalFullAddress.size() <= 300
+        && (data.latitude is int || data.latitude is float) && data.latitude >= -90 && data.latitude <= 90
+        && (data.longitude is int || data.longitude is float) && data.longitude >= -180 && data.longitude <= 180
+        && data.isPrimary is bool
+        && isValidRequestStatus(data.verificationStatus)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /business_locations/{locationId} {
+      allow get: if isValidId(locationId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+
+      allow create: if isValidId(locationId)
+        && isVerifiedUser()
+        && isNotSuspended()
+        && isValidBusinessLocation(incoming())
+        && incoming().locationId == locationId
+        && incoming().userId == request.auth.uid
+        && incoming().verificationStatus == 'NOT_STARTED'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/business_verifications/$(incoming().businessId))
+        && get(/databases/$(database)/documents/business_verifications/$(incoming().businessId)).data.userId == request.auth.uid;
+
+      allow update: if isValidId(locationId)
+        && isVerifiedUser()
+        && isValidBusinessLocation(incoming())
+        && incoming().locationId == existing().locationId
+        && incoming().businessId == existing().businessId
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            existing().userId == request.auth.uid
+            && isNotSuspended()
+            && !(existing().verificationStatus in ['APPROVED', 'REJECTED'])
+            && existing().verificationStatus in ['NOT_STARTED', 'ACTION_REQUIRED']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'publicAddress', 'internalFullAddress', 'latitude',
+              'longitude', 'isPrimary', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================
+    // 6. VALIDATION BLUEPRINT: `verification_documents/{documentId}`
+    // =========================================================
+    function isValidVerificationDocument(data) {
+      return data.keys().hasAll([
+          'documentId', 'userId', 'requestId', 'documentKind', 'storagePath',
+          'mimeType', 'fileSizeBytes', 'sha256Checksum', 'purgeStatus',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'documentId', 'userId', 'requestId', 'documentKind', 'storagePath',
+          'mimeType', 'fileSizeBytes', 'sha256Checksum', 'purgeStatus',
+          'purgedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.documentId)
+        && isValidId(data.userId)
+        && isValidId(data.requestId)
+        && data.documentKind in [
+          'CCCD_FRONT', 'CCCD_BACK', 'SELFIE_LIVENESS',
+          'STOREFRONT_PHOTO', 'INTERIOR_PHOTO', 'BUSINESS_LICENSE', 'AUTHORIZATION_LETTER'
+        ]
+        && data.storagePath is string && data.storagePath.size() <= 512
+        && data.storagePath.matches('^kyc-private/[a-zA-Z0-9_\\-]+/[a-zA-Z0-9_\\-]+/[a-zA-Z0-9._\\-]+$')
+        && data.mimeType in ['image/jpeg', 'image/png', 'image/webp']
+        && data.fileSizeBytes is int && data.fileSizeBytes > 0 && data.fileSizeBytes <= 5242880
+        && data.sha256Checksum is string && data.sha256Checksum.size() == 64
+        && data.sha256Checksum.matches('^[a-f0-9]{64}$')
+        && data.purgeStatus in ['ACTIVE', 'SCHEDULED', 'PURGED', 'PURGE_FAILED']
+        && (!('purgedAt' in data) || data.purgedAt == null || data.purgedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /verification_documents/{documentId} {
+      allow get: if isValidId(documentId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+
+      allow create: if isValidId(documentId)
+        && isVerifiedUser()
+        && isNotSuspended()
+        && isValidVerificationDocument(incoming())
+        && incoming().documentId == documentId
+        && incoming().userId == request.auth.uid
+        && incoming().storagePath.matches('^kyc-private/' + request.auth.uid + '/' + incoming().requestId + '/[a-zA-Z0-9._\\-]+$')
+        && incoming().purgeStatus == 'ACTIVE'
+        && (!('purgedAt' in incoming()) || incoming().purgedAt == null)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/verification_requests/$(incoming().requestId))
+        && get(/databases/$(database)/documents/verification_requests/$(incoming().requestId)).data.userId == request.auth.uid
+        && get(/databases/$(database)/documents/verification_requests/$(incoming().requestId)).data.status in ['NOT_STARTED', 'PENDING', 'ACTION_REQUIRED'];
+
+      allow update: if isValidId(documentId)
+        && isAdmin()
+        && isValidVerificationDocument(incoming())
+        && incoming().documentId == existing().documentId
+        && incoming().userId == existing().userId
+        && incoming().requestId == existing().requestId
+        && incoming().storagePath == existing().storagePath
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['purgeStatus', 'purgedAt', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // =========================================================
+    // 7. VALIDATION BLUEPRINT: `job_risk_assessments/{assessmentId}`
+    // =========================================================
+    function isValidJobRiskAssessment(data) {
+      return data.keys().hasAll([
+          'assessmentId', 'jobId', 'authorUserId', 'authorTierAtSubmission',
+          'jobRiskCategory', 'riskScore', 'violationFlags', 'triggeredRules',
+          'hasPersonalSafetyThreat', 'systemDecision', 'assessedBy',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'assessmentId', 'jobId', 'authorUserId', 'authorTierAtSubmission',
+          'jobRiskCategory', 'riskScore', 'violationFlags', 'triggeredRules',
+          'hasPersonalSafetyThreat', 'systemDecision', 'assessedBy',
+          'reviewedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.assessmentId)
+        && isValidId(data.jobId)
+        && isValidId(data.authorUserId)
+        && data.authorTierAtSubmission is int && data.authorTierAtSubmission in [0, 1, 2, 3]
+        && data.jobRiskCategory in ['LOW_RISK', 'MEDIUM_RISK', 'HIGH_RISK']
+        && data.riskScore is int && data.riskScore >= 0 && data.riskScore <= 100
+        && data.violationFlags is list && data.violationFlags.size() <= 20
+        && (data.violationFlags.size() == 0 || (
+          data.violationFlags[0] is string && data.violationFlags[0].size() <= 64
+        ))
+        && data.triggeredRules is list && data.triggeredRules.size() <= 20
+        && (data.triggeredRules.size() == 0 || (
+          data.triggeredRules[0] is map
+          && data.triggeredRules[0].keys().hasAll(['ruleCode', 'points', 'reason'])
+          && data.triggeredRules[0].keys().hasOnly(['ruleCode', 'points', 'reason'])
+          && data.triggeredRules[0].ruleCode is string
+          && data.triggeredRules[0].ruleCode.size() <= 64
+          && data.triggeredRules[0].points is int
+          && data.triggeredRules[0].points >= 0
+          && data.triggeredRules[0].points <= 100
+          && data.triggeredRules[0].reason is string
+          && data.triggeredRules[0].reason.size() <= 300
+        ))
+        && data.hasPersonalSafetyThreat is bool
+        && data.systemDecision in ['AUTO_APPROVE', 'MANUAL_REVIEW', 'HOLD_FOR_KYC', 'REJECT']
+        && data.assessedBy in ['RISK_ENGINE_V1', 'ADMIN']
+        && (!('reviewedBy' in data) || data.reviewedBy == null || isValidId(data.reviewedBy))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /job_risk_assessments/{assessmentId} {
+      allow get: if isValidId(assessmentId) && isVerifiedUser() && (existing().authorUserId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (existing().authorUserId == request.auth.uid || isAdmin());
+
+      allow create: if isValidId(assessmentId)
+        && isAdmin()
+        && isValidJobRiskAssessment(incoming())
+        && incoming().assessmentId == assessmentId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(assessmentId)
+        && isAdmin()
+        && isValidJobRiskAssessment(incoming())
+        && incoming().assessmentId == existing().assessmentId
+        && incoming().jobId == existing().jobId
+        && incoming().authorUserId == existing().authorUserId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'riskScore', 'violationFlags', 'triggeredRules', 'hasPersonalSafetyThreat',
+          'systemDecision', 'assessedBy', 'reviewedBy', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // =========================================================
+    // 7B. VALIDATION BLUEPRINT: `job_posts/{jobId}`
+    // =========================================================
+    function isValidJobPost(data) {
+      return data.keys().hasAll([
+          'jobId', 'authorUserId', 'authorTierAtSubmission', 'title', 'description',
+          'taskDetails', 'jobCategory', 'workplaceType', 'workplaceAddress',
+          'isRemote', 'hourlyWageVnd', 'status', 'editCountLast24h',
+          'distinctReporterCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'jobId', 'authorUserId', 'authorTierAtSubmission', 'title', 'description',
+          'taskDetails', 'jobCategory', 'workplaceType', 'workplaceAddress',
+          'isRemote', 'hourlyWageVnd', 'status', 'editCountLast24h',
+          'lastEditedAt', 'editWindowResetAt', 'distinctReporterCount',
+          'riskScore', 'lastAssessmentId', 'moderationNote', 'publishedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.jobId)
+        && isValidId(data.authorUserId)
+        && data.authorTierAtSubmission is int && data.authorTierAtSubmission in [0, 1, 2, 3]
+        && data.title is string && data.title.size() >= 5 && data.title.size() <= 160
+        && data.description is string && data.description.size() >= 20 && data.description.size() <= 4000
+        && data.taskDetails is string && data.taskDetails.size() >= 10 && data.taskDetails.size() <= 1000
+        && data.jobCategory is string && data.jobCategory.size() >= 2 && data.jobCategory.size() <= 48
+        && data.workplaceType in [
+          'PUBLIC_VENUE', 'VERIFIED_BUSINESS_PREMISES', 'PRIVATE_RESIDENCE', 'REMOTE', 'UNSPECIFIED'
+        ]
+        && data.workplaceAddress is string && data.workplaceAddress.size() >= 4 && data.workplaceAddress.size() <= 300
+        && data.isRemote is bool
+        && data.hourlyWageVnd is int && data.hourlyWageVnd >= 0 && data.hourlyWageVnd <= 50000000
+        && data.status in [
+          'DRAFT', 'PENDING_APPROVAL', 'PENDING_MODERATION',
+          'PUBLISHED', 'REJECTED', 'HIDDEN_UNDER_REVIEW', 'SUSPENDED'
+        ]
+        && data.editCountLast24h is int && data.editCountLast24h >= 0 && data.editCountLast24h <= 1000
+        && (!('lastEditedAt' in data) || data.lastEditedAt == null || data.lastEditedAt is timestamp)
+        && (!('editWindowResetAt' in data) || data.editWindowResetAt == null || data.editWindowResetAt is timestamp)
+        && data.distinctReporterCount is int && data.distinctReporterCount >= 0 && data.distinctReporterCount <= 10000
+        && (!('riskScore' in data) || data.riskScore == null || (
+          data.riskScore is int && data.riskScore >= 0 && data.riskScore <= 100
+        ))
+        && (!('lastAssessmentId' in data) || data.lastAssessmentId == null || isValidId(data.lastAssessmentId))
+        && (!('moderationNote' in data) || data.moderationNote == null || (
+          data.moderationNote is string && data.moderationNote.size() <= 500
+        ))
+        && (!('publishedAt' in data) || data.publishedAt == null || data.publishedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /job_posts/{jobId} {
+      allow get: if isValidId(jobId) && (
+        existing().status == 'PUBLISHED' ||
+        (isVerifiedUser() && (existing().authorUserId == request.auth.uid || isAdmin()))
+      );
+      allow list: if existing().status == 'PUBLISHED' ||
+        (isVerifiedUser() && (existing().authorUserId == request.auth.uid || isAdmin()));
+
+      // Client may ONLY save a DRAFT for themselves; all status promotions & risk scoring go through Server.
+      allow create: if isValidId(jobId)
+        && isVerifiedUser()
+        && isNotSuspended()
+        && isValidJobPost(incoming())
+        && incoming().jobId == jobId
+        && incoming().authorUserId == request.auth.uid
+        && incoming().status == 'DRAFT'
+        && incoming().editCountLast24h == 0
+        && incoming().distinctReporterCount == 0
+        && (!('riskScore' in incoming()) || incoming().riskScore == null)
+        && (!('lastAssessmentId' in incoming()) || incoming().lastAssessmentId == null)
+        && (!('moderationNote' in incoming()) || incoming().moderationNote == null)
+        && (!('publishedAt' in incoming()) || incoming().publishedAt == null)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(jobId)
+        && isVerifiedUser()
+        && isValidJobPost(incoming())
+        && incoming().jobId == existing().jobId
+        && incoming().authorUserId == existing().authorUserId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            existing().authorUserId == request.auth.uid
+            && isNotSuspended()
+            && existing().status == 'DRAFT'
+            && incoming().status == 'DRAFT'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'taskDetails', 'jobCategory',
+              'workplaceType', 'workplaceAddress', 'isRemote', 'hourlyWageVnd', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================
+    // 8. VALIDATION BLUEPRINT: `moderation_logs/{logId}`
+    // =========================================================
+    function isValidModerationLog(data) {
+      return data.keys().hasAll([
+          'logId', 'targetType', 'targetId', 'subjectUserId', 'actorId',
+          'action', 'previousStatus', 'newStatus', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'logId', 'targetType', 'targetId', 'subjectUserId', 'actorId',
+          'action', 'previousStatus', 'newStatus', 'reason', 'notes', 'createdAt'
+        ])
+        && isValidId(data.logId)
+        && data.targetType in ['VERIFICATION_REQUEST', 'JOB_POST', 'BUSINESS_PROFILE', 'USER']
+        && isValidId(data.targetId)
+        && isValidId(data.subjectUserId)
+        && isValidId(data.actorId)
+        && data.action in ['APPROVE', 'REJECT', 'REQUEST_ACTION', 'SUSPEND', 'UNSUSPEND', 'REVERIFY', 'HOLD']
+        && data.previousStatus is string && data.previousStatus.size() >= 1 && data.previousStatus.size() <= 64
+        && data.newStatus is string && data.newStatus.size() >= 1 && data.newStatus.size() <= 64
+        && (!('reason' in data) || data.reason == null || (data.reason is string && data.reason.size() <= 500))
+        && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 1000))
+        && data.createdAt is timestamp;
+    }
+
+    match /moderation_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(logId)
+        && isAdmin()
+        && isValidModerationLog(incoming())
+        && incoming().logId == logId
+        && incoming().actorId == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    // =========================================================
+    // 9. VALIDATION BLUEPRINT: `audit_logs/{logId}`
+    // =========================================================
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // =========================================================
+    // 10. VALIDATION BLUEPRINT: `user_reports/{reportId}`
+    // =========================================================
+    function isValidUserReport(data) {
+      return data.keys().hasAll([
+          'reportId', 'reporterUserId', 'reportedUserId', 'targetType',
+          'targetId', 'reasonCategory', 'description', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'reportId', 'reporterUserId', 'reportedUserId', 'targetType',
+          'targetId', 'reasonCategory', 'description', 'status',
+          'resolvedBy', 'resolutionNote', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.reportId)
+        && isValidId(data.reporterUserId)
+        && isValidId(data.reportedUserId)
+        && data.reporterUserId != data.reportedUserId
+        && data.targetType in ['USER', 'JOB_POST', 'BUSINESS']
+        && isValidId(data.targetId)
+        && data.reasonCategory in [
+          'FRAUD', 'FAKE_IDENTITY', 'OFF_PLATFORM_PAYMENT',
+          'IMPERSONATION', 'HARASSMENT', 'OTHER'
+        ]
+        && data.description is string && data.description.size() >= 10 && data.description.size() <= 1000
+        && data.status in ['OPEN', 'INVESTIGATING', 'RESOLVED_ACTION_TAKEN', 'DISMISSED']
+        && (!('resolvedBy' in data) || data.resolvedBy == null || isValidId(data.resolvedBy))
+        && (!('resolutionNote' in data) || data.resolutionNote == null || (
+          data.resolutionNote is string && data.resolutionNote.size() <= 500
+        ))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /user_reports/{reportId} {
+      allow get: if isValidId(reportId) && isVerifiedUser() && (existing().reporterUserId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (existing().reporterUserId == request.auth.uid || isAdmin());
+
+      allow create: if isValidId(reportId)
+        && isVerifiedUser()
+        && isNotSuspended()
+        && isValidUserReport(incoming())
+        && incoming().reportId == reportId
+        && incoming().reporterUserId == request.auth.uid
+        && incoming().status == 'OPEN'
+        && (!('resolvedBy' in incoming()) || incoming().resolvedBy == null)
+        && (!('resolutionNote' in incoming()) || incoming().resolutionNote == null)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(reportId)
+        && isAdmin()
+        && isValidUserReport(incoming())
+        && incoming().reportId == existing().reportId
+        && incoming().reporterUserId == existing().reporterUserId
+        && incoming().reportedUserId == existing().reportedUserId
+        && incoming().targetType == existing().targetType
+        && incoming().targetId == existing().targetId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && !(existing().status in ['RESOLVED_ACTION_TAKEN', 'DISMISSED'])
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'resolvedBy', 'resolutionNote', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // =========================================================
+    // 11. VALIDATION BLUEPRINT: `admin_alerts/{alertId}`
+    // =========================================================
+    function isValidAdminAlert(data) {
+      return data.keys().hasAll([
+          'alertId', 'alertType', 'severity', 'targetType', 'targetId',
+          'targetUserId', 'distinctReportCount', 'summary', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'alertId', 'alertType', 'severity', 'targetType', 'targetId',
+          'targetUserId', 'distinctReportCount', 'summary', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.alertId)
+        && data.alertType in ['JOB_AUTO_HIDDEN_REPORTS', 'HIGH_RISK_JOB_REJECTED', 'PERSONAL_SAFETY_THREAT']
+        && data.severity in ['MEDIUM', 'HIGH', 'CRITICAL']
+        && data.targetType in ['JOB_POST', 'USER']
+        && isValidId(data.targetId)
+        && isValidId(data.targetUserId)
+        && data.distinctReportCount is int && data.distinctReportCount >= 0 && data.distinctReportCount <= 10000
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500
+        && data.status in ['OPEN', 'ACKNOWLEDGED', 'RESOLVED']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /admin_alerts/{alertId} {
+      allow get: if isValidId(alertId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, delete: if false;
+      allow update: if isValidId(alertId)
+        && isAdmin()
+        && isValidAdminAlert(incoming())
+        && incoming().alertId == existing().alertId
+        && incoming().alertType == existing().alertType
+        && incoming().targetId == existing().targetId
+        && incoming().targetUserId == existing().targetUserId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+    }
+
+    // =========================================================
+    // ADMIN REGISTRY: `admins/{userId}`
+    // =========================================================
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+  }
+}

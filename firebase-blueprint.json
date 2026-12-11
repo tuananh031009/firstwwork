@@ -1,0 +1,527 @@
+{
+  "entities": {
+    "Profile": {
+      "title": "Profile",
+      "description": "User verification tier summary, suspension status, and account capabilities.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "emailVerified": { "type": "boolean" },
+        "phoneVerified": { "type": "boolean" },
+        "phoneMasked": { "type": "string", "maxLength": 32, "pattern": "^\\*{3,}[0-9]{3,4}$" },
+        "verificationTier": { "type": "integer", "enum": [0, 1, 2, 3] },
+        "overallStatus": {
+          "type": "string",
+          "enum": ["UNVERIFIED", "BASIC", "PENDING_KYC", "VERIFIED_INDIVIDUAL", "VERIFIED_BUSINESS", "ACTION_REQUIRED", "SUSPENDED"]
+        },
+        "isSuspended": { "type": "boolean" },
+        "suspensionReason": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "enum": ["USER", "MODERATOR", "ADMIN"] },
+        "monthlyLowRiskPostsCount": { "type": "integer" },
+        "monthlyPostsResetAt": { "type": "string", "format": "date-time" },
+        "claimsSyncedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "email",
+        "emailVerified",
+        "phoneVerified",
+        "verificationTier",
+        "overallStatus",
+        "isSuspended",
+        "role",
+        "monthlyLowRiskPostsCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VerificationRequest": {
+      "title": "VerificationRequest",
+      "description": "State-machine workflow record for Tier 1, Tier 2, and Tier 3 verification upgrades.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetTier": { "type": "integer", "enum": [1, 2, 3] },
+        "verificationType": { "type": "string", "enum": ["BASIC_CONTACT", "INDIVIDUAL_KYC", "BUSINESS_KYB"] },
+        "status": {
+          "type": "string",
+          "enum": ["NOT_STARTED", "PENDING", "ACTION_REQUIRED", "APPROVED", "REJECTED", "REVERIFY_REQUIRED"]
+        },
+        "providerName": { "type": "string", "enum": ["MANUAL_CONTROLLED", "VNPT_EKYC", "FPT_EKYC", "ZALO_EKYC"] },
+        "providerTransactionId": { "type": "string", "maxLength": 128 },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "reviewedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "rejectionReason": { "type": "string", "maxLength": 500 },
+        "actionRequiredFields": { "type": "array" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "requestId",
+        "userId",
+        "targetTier",
+        "verificationType",
+        "status",
+        "providerName",
+        "actionRequiredFields",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "IdentityVerification": {
+      "title": "IdentityVerification",
+      "description": "Masked Tier 2 personal identity record compliant with Decree 13/2023/ND-CP.",
+      "type": "object",
+      "properties": {
+        "verificationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "dateOfBirthMasked": { "type": "string", "maxLength": 32, "pattern": "^\\*\\*/(0[1-9]|1[0-2])/(19|20)[0-9]{2}$" },
+        "documentType": { "type": "string", "enum": ["CCCD", "PASSPORT", "CMND"] },
+        "maskedIdNumber": { "type": "string", "maxLength": 32, "pattern": "^\\*{3,}[0-9A-Za-z]{2,4}$" },
+        "nationality": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "verificationStatus": {
+          "type": "string",
+          "enum": ["NOT_STARTED", "PENDING", "ACTION_REQUIRED", "APPROVED", "REJECTED", "REVERIFY_REQUIRED"]
+        },
+        "providerName": { "type": "string", "enum": ["MANUAL_CONTROLLED", "VNPT_EKYC", "FPT_EKYC", "ZALO_EKYC"] },
+        "providerTransactionId": { "type": "string", "maxLength": 128 },
+        "livenessPassed": { "type": "boolean" },
+        "faceMatchScoreMasked": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW", "MANUAL_REVIEW"] },
+        "verifiedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "verificationId",
+        "userId",
+        "requestId",
+        "fullName",
+        "dateOfBirthMasked",
+        "documentType",
+        "maskedIdNumber",
+        "nationality",
+        "verificationStatus",
+        "providerName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BusinessVerification": {
+      "title": "BusinessVerification",
+      "description": "Tier 3 business or solo shop verification linked to a Tier 2 representative.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "representativeVerificationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityType": { "type": "string", "enum": ["SOLO_SHOP", "HOUSEHOLD_BUSINESS", "ENTERPRISE"] },
+        "submitterRole": { "type": "string", "enum": ["OWNER", "AUTHORIZED_REPRESENTATIVE"] },
+        "businessName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "contactPhoneMasked": { "type": "string", "maxLength": 32, "pattern": "^\\*{3,}[0-9]{3,4}$" },
+        "taxCodeMasked": { "type": "string", "maxLength": 32, "pattern": "^\\*{3,}[0-9A-Za-z]{2,4}$" },
+        "registrationNumberMasked": { "type": "string", "maxLength": 32, "pattern": "^\\*{3,}[0-9A-Za-z]{2,4}$" },
+        "industryCategory": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "allowedJobCategories": { "type": "array" },
+        "hasBusinessLicense": { "type": "boolean" },
+        "verificationStatus": {
+          "type": "string",
+          "enum": ["NOT_STARTED", "PENDING", "ACTION_REQUIRED", "APPROVED", "REJECTED", "REVERIFY_REQUIRED"]
+        },
+        "verifiedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "businessId",
+        "userId",
+        "requestId",
+        "representativeVerificationId",
+        "entityType",
+        "submitterRole",
+        "businessName",
+        "contactPhoneMasked",
+        "industryCategory",
+        "allowedJobCategories",
+        "hasBusinessLicense",
+        "verificationStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BusinessLocation": {
+      "title": "BusinessLocation",
+      "description": "Geographic coordinates, public district address, and restricted internal full address.",
+      "type": "object",
+      "properties": {
+        "locationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "publicAddress": { "type": "string", "minLength": 4, "maxLength": 160 },
+        "internalFullAddress": { "type": "string", "minLength": 8, "maxLength": 300 },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "isPrimary": { "type": "boolean" },
+        "verificationStatus": {
+          "type": "string",
+          "enum": ["NOT_STARTED", "PENDING", "ACTION_REQUIRED", "APPROVED", "REJECTED", "REVERIFY_REQUIRED"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "locationId",
+        "businessId",
+        "userId",
+        "publicAddress",
+        "internalFullAddress",
+        "latitude",
+        "longitude",
+        "isPrimary",
+        "verificationStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VerificationDocument": {
+      "title": "VerificationDocument",
+      "description": "Metadata pointer to private KYC Storage objects and auto-purge lifecycle tracking.",
+      "type": "object",
+      "properties": {
+        "documentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "documentKind": {
+          "type": "string",
+          "enum": ["CCCD_FRONT", "CCCD_BACK", "SELFIE_LIVENESS", "STOREFRONT_PHOTO", "INTERIOR_PHOTO", "BUSINESS_LICENSE", "AUTHORIZATION_LETTER"]
+        },
+        "storagePath": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^kyc-private/[a-zA-Z0-9_\\-]+/[a-zA-Z0-9_\\-]+/[a-zA-Z0-9._\\-]+$"
+        },
+        "mimeType": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp"] },
+        "fileSizeBytes": { "type": "integer" },
+        "sha256Checksum": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "purgeStatus": { "type": "string", "enum": ["ACTIVE", "SCHEDULED", "PURGED", "PURGE_FAILED"] },
+        "purgedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "documentId",
+        "userId",
+        "requestId",
+        "documentKind",
+        "storagePath",
+        "mimeType",
+        "fileSizeBytes",
+        "sha256Checksum",
+        "purgeStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JobRiskAssessment": {
+      "title": "JobRiskAssessment",
+      "description": "Server-computed job risk score (0-100), triggered rules, violation flags, and gating decision.",
+      "type": "object",
+      "properties": {
+        "assessmentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUserId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorTierAtSubmission": { "type": "integer", "enum": [0, 1, 2, 3] },
+        "jobRiskCategory": { "type": "string", "enum": ["LOW_RISK", "MEDIUM_RISK", "HIGH_RISK"] },
+        "riskScore": { "type": "integer" },
+        "violationFlags": { "type": "array" },
+        "triggeredRules": { "type": "array" },
+        "hasPersonalSafetyThreat": { "type": "boolean" },
+        "systemDecision": { "type": "string", "enum": ["AUTO_APPROVE", "MANUAL_REVIEW", "HOLD_FOR_KYC", "REJECT"] },
+        "assessedBy": { "type": "string", "enum": ["RISK_ENGINE_V1", "ADMIN"] },
+        "reviewedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "assessmentId",
+        "jobId",
+        "authorUserId",
+        "authorTierAtSubmission",
+        "jobRiskCategory",
+        "riskScore",
+        "violationFlags",
+        "triggeredRules",
+        "hasPersonalSafetyThreat",
+        "systemDecision",
+        "assessedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JobPost": {
+      "title": "JobPost",
+      "description": "Employer job posting governed by Tier 0-3 gates, Risk Engine scoring, and community report auto-hide.",
+      "type": "object",
+      "properties": {
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUserId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorTierAtSubmission": { "type": "integer", "enum": [0, 1, 2, 3] },
+        "title": { "type": "string", "minLength": 5, "maxLength": 160 },
+        "description": { "type": "string", "minLength": 20, "maxLength": 4000 },
+        "taskDetails": { "type": "string", "minLength": 10, "maxLength": 1000 },
+        "jobCategory": { "type": "string", "minLength": 2, "maxLength": 48 },
+        "workplaceType": { "type": "string", "enum": ["PUBLIC_VENUE", "VERIFIED_BUSINESS_PREMISES", "PRIVATE_RESIDENCE", "REMOTE", "UNSPECIFIED"] },
+        "workplaceAddress": { "type": "string", "minLength": 4, "maxLength": 300 },
+        "isRemote": { "type": "boolean" },
+        "hourlyWageVnd": { "type": "integer" },
+        "status": { "type": "string", "enum": ["DRAFT", "PENDING_APPROVAL", "PENDING_MODERATION", "PUBLISHED", "REJECTED", "HIDDEN_UNDER_REVIEW", "SUSPENDED"] },
+        "editCountLast24h": { "type": "integer" },
+        "lastEditedAt": { "type": "string", "format": "date-time" },
+        "editWindowResetAt": { "type": "string", "format": "date-time" },
+        "distinctReporterCount": { "type": "integer" },
+        "riskScore": { "type": "integer" },
+        "lastAssessmentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "moderationNote": { "type": "string", "maxLength": 500 },
+        "publishedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "jobId",
+        "authorUserId",
+        "authorTierAtSubmission",
+        "title",
+        "description",
+        "taskDetails",
+        "jobCategory",
+        "workplaceType",
+        "workplaceAddress",
+        "isRemote",
+        "hourlyWageVnd",
+        "status",
+        "editCountLast24h",
+        "distinctReporterCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminAlert": {
+      "title": "AdminAlert",
+      "description": "Server-generated alerts for >=3 distinct reports auto-hide or high-risk / safety-threat rejections.",
+      "type": "object",
+      "properties": {
+        "alertId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "alertType": { "type": "string", "enum": ["JOB_AUTO_HIDDEN_REPORTS", "HIGH_RISK_JOB_REJECTED", "PERSONAL_SAFETY_THREAT"] },
+        "severity": { "type": "string", "enum": ["MEDIUM", "HIGH", "CRITICAL"] },
+        "targetType": { "type": "string", "enum": ["JOB_POST", "USER"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetUserId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "distinctReportCount": { "type": "integer" },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["OPEN", "ACKNOWLEDGED", "RESOLVED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "alertId",
+        "alertType",
+        "severity",
+        "targetType",
+        "targetId",
+        "targetUserId",
+        "distinctReportCount",
+        "summary",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ModerationLog": {
+      "title": "ModerationLog",
+      "description": "Append-only moderation history for verification requests and job postings.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetType": { "type": "string", "enum": ["VERIFICATION_REQUEST", "JOB_POST", "BUSINESS_PROFILE", "USER"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectUserId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "enum": ["APPROVE", "REJECT", "REQUEST_ACTION", "SUSPEND", "UNSUSPEND", "REVERIFY", "HOLD"] },
+        "previousStatus": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "newStatus": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "logId",
+        "targetType",
+        "targetId",
+        "subjectUserId",
+        "actorId",
+        "action",
+        "previousStatus",
+        "newStatus",
+        "createdAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Server-only immutable audit trail for admin actions, signed URL reads, claim syncs, and KYC purges.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorRole": { "type": "string", "enum": ["ADMIN", "SYSTEM"] },
+        "actionType": {
+          "type": "string",
+          "enum": [
+            "VIEW_SENSITIVE_DOCUMENT",
+            "VIEW_KYC_SIGNED_URL",
+            "SYNC_CUSTOM_CLAIMS",
+            "APPROVE_TIER",
+            "REJECT_TIER",
+            "REQUEST_ACTION_TIER",
+            "REQUEST_REVERIFY",
+            "PURGE_KYC_DOCUMENT",
+            "ORPHAN_KYC_CLEANUP",
+            "USER_DATA_ERASURE",
+            "SUSPEND_USER",
+            "UNSUSPEND_USER",
+            "CASCADE_REVOKE_JOBS",
+            "RESOLVE_REPORT"
+          ]
+        },
+        "targetUserId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetResourcePath": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "ipHash": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "logId",
+        "actorId",
+        "actorRole",
+        "actionType",
+        "targetUserId",
+        "targetResourcePath",
+        "summary",
+        "createdAt"
+      ]
+    },
+    "UserReport": {
+      "title": "UserReport",
+      "description": "User-submitted fraud, impersonation, or policy violation reports.",
+      "type": "object",
+      "properties": {
+        "reportId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterUserId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportedUserId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetType": { "type": "string", "enum": ["USER", "JOB_POST", "BUSINESS"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reasonCategory": {
+          "type": "string",
+          "enum": ["FRAUD", "FAKE_IDENTITY", "OFF_PLATFORM_PAYMENT", "IMPERSONATION", "HARASSMENT", "OTHER"]
+        },
+        "description": { "type": "string", "minLength": 10, "maxLength": 1000 },
+        "status": {
+          "type": "string",
+          "enum": ["OPEN", "INVESTIGATING", "RESOLVED_ACTION_TAKEN", "DISMISSED"]
+        },
+        "resolvedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "resolutionNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "reportId",
+        "reporterUserId",
+        "reportedUserId",
+        "targetType",
+        "targetId",
+        "reasonCategory",
+        "description",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Server-managed administrator role registry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "email", "grantedBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/profiles/{userId}": {
+      "schema": { "$ref": "#/entities/Profile" },
+      "description": "User verification tier summary and account suspension flags."
+    },
+    "/verification_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/VerificationRequest" },
+      "description": "Verification workflow state machine records for Tier 1, 2, and 3."
+    },
+    "/identity_verifications/{verificationId}": {
+      "schema": { "$ref": "#/entities/IdentityVerification" },
+      "description": "Masked Tier 2 personal identity verification metadata without raw biometrics."
+    },
+    "/business_verifications/{businessId}": {
+      "schema": { "$ref": "#/entities/BusinessVerification" },
+      "description": "Tier 3 business or shop verification records linked to Tier 2 representatives."
+    },
+    "/business_locations/{locationId}": {
+      "schema": { "$ref": "#/entities/BusinessLocation" },
+      "description": "Business location coordinates, public district labels, and internal exact addresses."
+    },
+    "/verification_documents/{documentId}": {
+      "schema": { "$ref": "#/entities/VerificationDocument" },
+      "description": "Private KYC document metadata pointers and storage purge status."
+    },
+    "/job_posts/{jobId}": {
+      "schema": { "$ref": "#/entities/JobPost" },
+      "description": "Job postings governed by server-enforced Tier 0-3 gates and Risk Engine state routing."
+    },
+    "/job_risk_assessments/{assessmentId}": {
+      "schema": { "$ref": "#/entities/JobRiskAssessment" },
+      "description": "Server-computed risk scoring and gating decisions for job postings."
+    },
+    "/moderation_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ModerationLog" },
+      "description": "Append-only log of moderator and admin verification/job decisions."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Server-written immutable audit trail for sensitive data access and claim changes."
+    },
+    "/user_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/UserReport" },
+      "description": "Abuse and fraud reports filed by verified platform users."
+    },
+    "/admin_alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/AdminAlert" },
+      "description": "Admin moderation alerts triggered automatically by Risk Engine or >=3 distinct user reports."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Server-managed administrator role registry."
+    }
+  }
+}

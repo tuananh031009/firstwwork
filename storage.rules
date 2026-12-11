@@ -1,0 +1,43 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidFileName(name) {
+      return name is string && name.size() >= 1 && name.size() <= 128 && name.matches('^[a-zA-Z0-9._\\-]+$');
+    }
+
+    // Default deny across the entire bucket
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Private KYC / KYB documents bucket:
+    // - 100% blocked from direct client read, list, update, or delete.
+    // - Admins view files exclusively via Server-generated 5-minute Signed URLs.
+    // - Server auto-purges objects upon APPROVED / REJECTED.
+    // - Note: Provisioned Firestore uses a named database ID, so storage.rules enforces
+    //   pending-request binding via server-signed Custom Claim `activeKycRequestId`
+    //   instead of cross-service `firestore.get(/(default))`.
+    match /kyc-private/{userId}/{requestId}/{fileName} {
+      allow read, update, delete: if false;
+
+      allow create: if request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.uid == userId
+        && request.auth.token.isSuspended != true
+        && isValidId(userId)
+        && isValidId(requestId)
+        && isValidFileName(fileName)
+        && request.auth.token.activeKycRequestId == requestId
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|jpg|png|webp)');
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "FirstWork Verification Core",
+  "description": "Tiered Identity & Business Verification System for FirstWork built on Firebase Auth, Firestore, Storage, and Zod.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
